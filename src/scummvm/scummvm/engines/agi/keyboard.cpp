@@ -425,6 +425,16 @@ bool AgiEngine::handleMouseClicks(uint16 &key) {
 				if (_game.predictiveDlgOnMouseClick) {
 					showPredictiveDialog();
 				}
+#ifdef NONSTANDARD_PORT
+				else {
+					// openfpga: a click on the prompt / input line asks the backend
+					// for its on-screen keyboard (the themed PredictiveDialog is not
+					// usable on this backend).  Pulsed so every click re-arms it --
+					// AGI has no matching "text input over" signal to clear the flag.
+					g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, false);
+					g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, true);
+				}
+#endif
 
 				key = 0; // eat event
 				return true;
@@ -449,6 +459,16 @@ bool AgiEngine::handleMouseClicks(uint16 &key) {
 				if (_game.predictiveDlgOnMouseClick) {
 					showPredictiveDialog();
 				}
+#ifdef NONSTANDARD_PORT
+				else {
+					// openfpga: a click on the prompt / input line asks the backend
+					// for its on-screen keyboard (the themed PredictiveDialog is not
+					// usable on this backend).  Pulsed so every click re-arms it --
+					// AGI has no matching "text input over" signal to clear the flag.
+					g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, false);
+					g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, true);
+				}
+#endif
 
 				key = 0; // eat event
 				return true;

@@ -2550,11 +2550,13 @@ void ScummEngine::showMainMenu() {
 		// Update the screen and the cursor while we're in the loop
 		waitForTimer(1);
 
-#ifdef NONSTANDARD_PORT
-		const bool editSaveLabel = false;
-#else
+		// openfpga: the label editor used to be bypassed here (no keyboard on a
+		// handheld -- the slot click just took the pre-filled default name and
+		// OK saved it).  The backend now answers beginTextInput() with an
+		// on-screen keyboard, so the upstream flow is back: click a slot, edit
+		// the pre-filled name (X/START = Enter saves, a click elsewhere leaves
+		// the editor and is then processed as usual).
 		const bool editSaveLabel = (_menuPage == GUI_PAGE_SAVE && _mainMenuSavegameLabel > 0);
-#endif
 		if (editSaveLabel) {
 			if (userWriteLabelRoutine(ks, leftMsClicked, rightMsClicked))
 				break;

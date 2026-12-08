@@ -247,19 +247,23 @@ $(BUILD_DIR)/app.elf: $(APP_OBJS) $(OF_INIT_OBJ) $(OF_SDL2_OBJ) $(APP_LD) $(CRT_
 	@mkdir -p $(dir $@)
 	$(LD) $(ALL_LDFLAGS) -o $@ $(CRT_OBJS) $(APP_OBJS) $(OF_INIT_OBJ) $(OF_SDL2_OBJ) $(LIBS)
 
-$(OBJ_DIR)/%.o: %.c
+# Public APIs contain inline implementations; header updates must invalidate
+# existing objects even when they were built without dependency files.
+SDK_API_HEADERS := $(wildcard $(SDK_DIR)/include/*.h)
+
+$(OBJ_DIR)/%.o: %.c $(SDK_API_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
-$(OBJ_DIR)/%.o: %.cpp
+$(OBJ_DIR)/%.o: %.cpp $(SDK_API_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(ALL_CXXFLAGS) -c -o $@ $<
 
-$(OF_INIT_OBJ): $(OF_INIT_SRC)
+$(OF_INIT_OBJ): $(OF_INIT_SRC) $(SDK_API_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
-$(OF_SDL2_OBJ): $(OF_SDL2_SRC)
+$(OF_SDL2_OBJ): $(OF_SDL2_SRC) $(SDK_API_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
