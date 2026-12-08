@@ -64,10 +64,13 @@ OpenFPGAGraphicsManager::OpenFPGAGraphicsManager()
       _gpuStalled(false), _gpuStallToken(0), _gpuStallHold(0),
       _flipStallFrames(0),
       _splashActive(false), _keypadMode(false),
+      _vkbdDimDirty(true), _vkbdDimBuiltMs(0),
       _lastEnginePresentMs(0) {
     memset(_screenBuf, 0, sizeof(_screenBuf));
     memset(_palette, 0, sizeof(_palette));
     memset(_cursorData, 0, sizeof(_cursorData));
+    memset(&_vkbd, 0, sizeof(_vkbd));
+    memset(_vkbdDim, 254, sizeof(_vkbdDim));   /* unbuilt table = solid black panel */
     g_splashGfx = this;
 }
 
@@ -181,6 +184,7 @@ void OpenFPGAGraphicsManager::setPalette(const byte *colors, uint start, uint nu
         num = 256 - start;
     memcpy(_palette + start * 3, colors, num * 3);
     _paletteDirty = true;
+    _vkbdDimDirty = true;
 }
 
 void OpenFPGAGraphicsManager::grabPalette(byte *colors, uint start, uint num) const {
@@ -527,8 +531,10 @@ void OpenFPGAGraphicsManager::presentFrameInternal() {
                        ((uint32_t)_palette[i*3 + 1] <<  8) |
                         (uint32_t)_palette[i*3 + 2];
         }
-        if (_keypadMode)
-            pal32[255] = 0x00FFFFFF; /* reserve white ink for the keypad legend */
+        if (_keypadMode || _vkbd.visible)
+            pal32[255] = 0x00FFFFFF; /* reserve white ink for the keypad legend / keyboard */
+        if (_vkbd.visible)
+            pal32[254] = 0x00000000; /* ...and black for the keyboard panel */
         of_video_palette_bulk(pal32, 256);
         _paletteDirty = false;
     }
@@ -564,8 +570,9 @@ void OpenFPGAGraphicsManager::presentFrameInternal() {
     /* Decide full-surface vs bounding-box blit for THIS buffer. */
     bool full = false;
     Common::Rect box;   /* empty == nothing changed since this buffer was drawn */
-    if (idx < 0 || idx >= kFbSlots || (_keypadMode && !_splashActive)) {
-        full = true;                       /* no GPU buffer / keypad overlay -> whole frame */
+    if (idx < 0 || idx >= kFbSlots ||
+        ((_keypadMode || _vkbd.visible) && !_splashActive)) {
+        full = true;                       /* no GPU buffer / keypad or keyboard overlay -> whole frame */
     } else {
         const int32 last = s_fbDrawn[idx];
         if (last < 0 || ((int32)s_fbFrame - last) >= kFbHist) {
@@ -612,6 +619,10 @@ void OpenFPGAGraphicsManager::presentFrameInternal() {
 
     if (_keypadMode && !_splashActive)
         drawKeypadLegend(fb, fbW, fbH, fbStride);
+    if (_vkbd.visible && !_splashActive) {
+        updateVkbdDimTable();
+        drawVirtualKeyboard(fb, fbW, fbH, fbStride, xOff, yOff, copyW, copyH);
+    }
 
     /* Flush only the rows we touched (full rows of the dirty box; the cursor was
      * folded into the box above).  GPU reads cached SDRAM, so unflushed writes
@@ -672,9 +683,38 @@ void OpenFPGAGraphicsManager::setKeypadMode(bool on) {
     if (on != _keypadMode) {
         _keypadMode = on;
         /* Re-upload the palette so the reserved white ink (index 255) is
-         * asserted on entry and the game's real index 255 restored on exit. */
+         * asserted on entry and the game's real index 255 restored on exit.
+         * Every video buffer may hold legend pixels: force full blits so the
+         * exit repaints them from _screenBuf instead of leaving a stale strip. */
         _paletteDirty = true;
+        fbReset();
     }
+}
+
+void OpenFPGAGraphicsManager::setVirtualKeyboard(const OpenFPGAVkbdView &view) {
+    const bool toggled = view.visible != _vkbd.visible;
+    _vkbd = view;
+    if (toggled) {
+        /* Palette entries 254/255 are borrowed while the keyboard is up:
+         * re-upload on both edges.  And every video buffer may hold keyboard
+         * pixels, so force full blits until each has been repainted. */
+        _paletteDirty = true;
+        fbReset();
+        if (view.visible) {                /* fresh dim table, no rate limit */
+            _vkbdDimDirty = true;
+            _vkbdDimBuiltMs = 0;
+        }
+    }
+}
+
+void OpenFPGAGraphicsManager::presentOverlay() {
+    if (_splashActive)
+        return;
+    /* Same deferral as presentCursor(): a recent engine present means the
+     * game is redrawing and its next frame carries the change anyway. */
+    if ((uint32)(of_time_ms() - _lastEnginePresentMs) < 30u)
+        return;
+    presentFrameInternal();
 }
 
 void OpenFPGAGraphicsManager::drawKeypadLegend(uint8_t *fb, uint fbW, uint fbH,
@@ -707,6 +747,157 @@ void OpenFPGAGraphicsManager::drawKeypadLegend(uint8_t *fb, uint fbW, uint fbH,
     /* Index 255 is forced to white in updateScreen()'s palette upload. */
     font->drawString(&surf, kLine1, 2, line1Y, (int)fbW, 255, Graphics::kTextAlignLeft);
     font->drawString(&surf, kLine2, 2, line2Y, (int)fbW, 255, Graphics::kTextAlignLeft);
+}
+
+/* ── On-screen keyboard layout ──────────────────────────────────────
+ * Four rows of twelve keys, unshifted and shifted; the last key of the bottom
+ * row is Space (drawn "SPC").  Backspace / Enter / Space / Shift / Caps live
+ * on the controller (see the legend) so the grid stays a plain character map.
+ * The unshifted characters double as their ScummVM keycodes (KEYCODE_a == 'a',
+ * KEYCODE_1 == '1', KEYCODE_MINUS == '-', ...), which is what lets a typed key
+ * be reported exactly like the dock keyboard path does. */
+static const int kVkbdRows = 4;
+static const int kVkbdCols = 12;
+static const char *const kVkbdKeys[kVkbdRows] = {
+    "1234567890-=",
+    "qwertyuiop[]",
+    "asdfghjkl;'\\",
+    "zxcvbnm,./` ",
+};
+static const char *const kVkbdKeysShift[kVkbdRows] = {
+    "!@#$%^&*()_+",
+    "QWERTYUIOP{}",
+    "ASDFGHJKL:\"|",
+    "ZXCVBNM<>?~ ",
+};
+
+/* Character a key produces: letters follow shift XOR caps, everything else
+ * follows shift alone (caps lock does not turn '1' into '!'). */
+static char vkbdKeyChar(int row, int col, bool shift, bool caps) {
+    const char base = kVkbdKeys[row][col];
+    const bool isLetter = (base >= 'a' && base <= 'z');
+    const bool upper = isLetter ? (shift != caps) : shift;
+    return upper ? kVkbdKeysShift[row][col] : base;
+}
+
+void OpenFPGAGraphicsManager::updateVkbdDimTable() {
+    if (!_vkbdDimDirty)
+        return;
+    const uint32 now = of_time_ms();
+    /* The nearest-colour search below is 256x255 distance tests -- a few ms on
+     * the soft core.  Palette-cycling rooms rewrite the palette every frame,
+     * so rebuild at most every 250 ms and let the dim lag a little instead. */
+    if (_vkbdDimBuiltMs && (uint32)(now - _vkbdDimBuiltMs) < 250u)
+        return;
+    _vkbdDimDirty = false;
+    _vkbdDimBuiltMs = now ? now : 1;
+
+    /* Work from the DISPLAYED colours: 254/255 are forced black/white while
+     * the keyboard is up (see the palette upload in presentFrameInternal). */
+    uint8 r[256], g[256], b[256];
+    for (int i = 0; i < 256; ++i) {
+        r[i] = _palette[i * 3];
+        g[i] = _palette[i * 3 + 1];
+        b[i] = _palette[i * 3 + 2];
+    }
+    r[254] = g[254] = b[254] = 0;
+    r[255] = g[255] = b[255] = 255;
+
+    for (int i = 0; i < 256; ++i) {
+        /* Target: this entry at 40% brightness. */
+        const int tr = r[i] * 2 / 5, tg = g[i] * 2 / 5, tb = b[i] * 2 / 5;
+        int best = 254, bestD = 0x7fffffff;
+        for (int j = 0; j < 255; ++j) {                 /* 255 (white) is never a dim */
+            const int dr = r[j] - tr, dg = g[j] - tg, db = b[j] - tb;
+            const int d = dr * dr + dg * dg + db * db;
+            if (d < bestD) { bestD = d; best = j; }
+        }
+        /* Accept only a candidate clearly darker than the source (<= 70% of
+         * its luma).  16-colour palettes have no dark ramp, so their entries
+         * fall back to black rather than a wrong bright hue -- the panel must
+         * never brighten what is behind it, or the white labels lose contrast. */
+        const int srcL = r[i] * 3 + g[i] * 6 + b[i];
+        const int dstL = r[best] * 3 + g[best] * 6 + b[best];
+        _vkbdDim[i] = (dstL * 10 <= srcL * 7) ? (uint8)best : (uint8)254;
+    }
+}
+
+void OpenFPGAGraphicsManager::drawVirtualKeyboard(uint8_t *fb, uint fbW, uint fbH,
+                                                  uint fbStride, int xOff, int yOff,
+                                                  uint clipW, uint clipH) const {
+    /* Console font (5x8) on the 320-wide panel; the big built-in GUI font on
+     * the 640-wide SCI32 framebuffer so labels stay legible at 2x pixels. */
+    const bool hires = fbW >= 640;
+    const Graphics::Font *font = Graphics::FontManager::instance().getFontByUsage(
+        hires ? Graphics::FontManager::kBigGUIFont : Graphics::FontManager::kConsoleFont);
+    if (!font)
+        return;
+
+    const int fh       = font->getFontHeight();
+    const int cellH    = fh + (hires ? 8 : 4);
+    const int cellW    = (int)fbW / kVkbdCols;
+    const int gridX    = ((int)fbW - cellW * kVkbdCols) / 2;
+    const int legendH  = fh + 2;
+    const int panelH   = 1 + kVkbdRows * cellH + legendH;
+    const int panelTop = (int)fbH - panelH;
+    if (panelTop < 0 || cellW < 4)
+        return;
+
+    /* Index 254 = black, 255 = white ink; both are forced in the palette
+     * upload while the keyboard is visible.  The panel shows the game through
+     * it dimmed: every pixel inside the game-surface region is remapped via
+     * _vkbdDim[].  The letterbox borders are solid black instead -- those rows
+     * are cleared by the GPU and never read back through the CPU cache. */
+    const uint8 kInk = 255, kBg = 254;
+    int surfL = xOff, surfR = xOff + (int)clipW;
+    const int surfT = yOff, surfB = yOff + (int)clipH;
+    if (surfL < 0) surfL = 0;
+    if (surfR > (int)fbW) surfR = (int)fbW;
+    for (int y = panelTop; y < (int)fbH; ++y) {
+        uint8_t *row = fb + (uint)y * fbStride;
+        if (y >= surfT && y < surfB && surfL < surfR) {
+            if (surfL > 0)
+                memset(row, kBg, (size_t)surfL);
+            for (int x = surfL; x < surfR; ++x)
+                row[x] = _vkbdDim[row[x]];
+            if (surfR < (int)fbW)
+                memset(row + surfR, kBg, (size_t)((int)fbW - surfR));
+        } else {
+            memset(row, kBg, fbW);
+        }
+    }
+    memset(fb + (uint)panelTop * fbStride, kInk, fbW);   /* top rule */
+
+    Graphics::Surface surf;
+    surf.init((int16)fbW, (int16)fbH, (int16)fbStride, fb,
+              Graphics::PixelFormat::createFormatCLUT8());
+
+    const int gridTop = panelTop + 1;
+    for (int r = 0; r < kVkbdRows; ++r) {
+        for (int c = 0; c < kVkbdCols; ++c) {
+            const int x = gridX + c * cellW;
+            const int y = gridTop + r * cellH;
+            const bool hot = (r == _vkbd.row && c == _vkbd.col);
+            if (hot) {
+                for (int yy = y + 1; yy < y + cellH - 1; ++yy)
+                    memset(fb + (uint)yy * fbStride + x + 1, kInk, cellW - 2);
+            }
+            const char ch = vkbdKeyChar(r, c, _vkbd.shift, _vkbd.caps);
+            char label[4] = { ch, 0, 0, 0 };
+            if (ch == ' ') {
+                label[0] = 'S'; label[1] = 'P'; label[2] = 'C';
+            }
+            font->drawString(&surf, label, x, y + (cellH - fh) / 2, cellW,
+                             hot ? kBg : kInk, Graphics::kTextAlignCenter);
+        }
+    }
+
+    /* Labels already show the case/symbol a key will type, so shift and caps
+     * need no separate indicator. */
+    static const char *kLegend =
+        "A=type B=bksp X=enter Y=space L=shift R=caps SELECT=close";
+    font->drawString(&surf, kLegend, 2, gridTop + kVkbdRows * cellH + 1,
+                     (int)fbW - 4, kInk, Graphics::kTextAlignCenter);
 }
 
 void OpenFPGAGraphicsManager::showSplash() {
@@ -1051,8 +1242,10 @@ int pixelsFromRate(int rate, uint32 elapsedMs, int32 &accum) {
 OSystem_OpenFPGA::OSystem_OpenFPGA()
     : _startTime(0), _ofGfx(nullptr),
       _mouseButtonL(false), _mouseButtonR(false), _autoDismissCounter(60),
-      _ignoreInitialButtons(true), _keypadMode(false), _dockKbArmed(false),
-      _copyProtectActive(false), _copyProtectKeys(0),
+      _ignoreInitialButtons(true), _dockKbArmed(false), _keypadMode(false),
+      _engineTextInput(false), _dockKbPresent(false),
+      _vkbdAutoShown(false), _vkbdDismissed(false),
+      _vkbdNavX(0), _vkbdNavY(0), _vkbdNavDueMs(0), _vkbdMode(-1),
       _masterVolume(255), _musicVolume(192),
       _selectHeld(false), _selectConsumed(false),
       _lastMouseTick(0),
@@ -1060,6 +1253,7 @@ OSystem_OpenFPGA::OSystem_OpenFPGA()
       _lastSyncedMouseX(-1), _lastSyncedMouseY(-1),
       _joyFiltX(0), _joyFiltY(0),
       _lastCursorServiceMs(0), _inCursorService(false) {
+    memset(&_vkbd, 0, sizeof(_vkbd));
 }
 
 OSystem_OpenFPGA::~OSystem_OpenFPGA() {
@@ -1228,6 +1422,12 @@ void OSystem_OpenFPGA::serviceInput(bool fromDelay) {
     if (!fromDelay) {
         of_keyboard_state_t kb;
         of_input_keyboard_state(&kb);
+        /* Presence is a live device-type tag from the dock slot (the firmware
+         * clears it within a poll of unplug), so it gates the on-screen
+         * keyboard: docked keyboard -> no popup, and a keyboard plugged in or
+         * pulled mid-entry retires / restores it. */
+        _dockKbPresent = kb.present != 0;
+        updateVkbdAutoState();
         if (kb.present) {
             byte flags = 0;
             if (kb.modifiers & (OF_KEYMOD_LCTRL | OF_KEYMOD_RCTRL)) flags |= Common::KBD_CTRL;
@@ -1249,6 +1449,10 @@ void OSystem_OpenFPGA::serviceInput(bool fromDelay) {
                         Common::KeyCode kc;
                         uint16 ascii;
                         if (hidUsageToScummVM((uint8_t)u, shift, kc, ascii)) {
+                            /* A real key typed: the on-screen keyboard is
+                             * only in the way (virtual_keyboard=always). */
+                            if (_vkbd.visible)
+                                hideVirtualKeyboard(true);
                             queueKey(kc, ascii, flags);
                             return;
                         }
@@ -1469,9 +1673,10 @@ void OSystem_OpenFPGA::serviceInput(bool fromDelay) {
      * looked "not visible", making the screen impossible.  So we let normal
      * input through: move the cursor (stick/D-pad), click symbols with A.  The
      * check is disabled (copy_protection=false), so any answer passes -- just
-     * enter something and confirm.  (_copyProtectActive is still latched in
-     * setFeatureState for diagnostics; keypad mode via SELECT remains available
-     * if a screen does want typed digits.) */
+     * enter something and confirm.  (The engine's kFeatureVirtualKeyboard hint
+     * for that room is compiled out in room.cpp so the on-screen keyboard does
+     * not pop over the wheel; keypad mode / SELECT+X remain available if a
+     * screen does want typed input.) */
 
     /* SELECT is a hold-modifier:
      *   SELECT + D-pad Up/Down    -> master output volume up/down (live).
@@ -1611,6 +1816,16 @@ void OSystem_OpenFPGA::serviceInput(bool fromDelay) {
             _selectHeld = true;
             queueKey(Common::KEYCODE_ESCAPE, 27);
             return;
+        } else if (!gPocketControls.selectX.configured &&
+            (state.buttons_pressed & OF_BTN_X)) {
+            /* SELECT+X = toggle the on-screen keyboard by hand: for engines
+             * that never raise kFeatureVirtualKeyboard (the AGI parser
+             * prompt, DreamWeb) or when the auto popup is off in os.ini. */
+            if (_vkbd.visible)
+                hideVirtualKeyboard(true);
+            else
+                showVirtualKeyboard(false);
+            _selectConsumed = true;
         } else if (!gPocketControls.selectStart.configured &&
             (state.buttons_pressed & OF_BTN_START)) {
             /* SELECT+START = toggle the numeric keypad, deliberately.  Keypad
@@ -1619,6 +1834,8 @@ void OSystem_OpenFPGA::serviceInput(bool fromDelay) {
              * (that looked exactly like a hang -- frozen cursor, buttons typing
              * numbers).  Entering is now an explicit two-button gesture. */
             _keypadMode = !_keypadMode;
+            if (_keypadMode && _vkbd.visible)      /* the two overlays are exclusive */
+                hideVirtualKeyboard(true);
             _ofGfx->setKeypadMode(_keypadMode);
             _selectConsumed = true;
         }
@@ -1627,14 +1844,21 @@ void OSystem_OpenFPGA::serviceInput(bool fromDelay) {
     }
     if (_selectHeld) {                  /* SELECT just released */
         _selectHeld = false;
-        /* A bare SELECT tap only EXITS the keypad (easy escape if it was ever
-         * entered); it never enters it.  Entry is SELECT+START (above). */
-        if (!_selectConsumed && _keypadMode) {
+        /* A bare SELECT tap only CLOSES the on-screen keyboard or EXITS the
+         * keypad (easy escape if either was ever entered); it never enters
+         * them.  Entry is SELECT+X / SELECT+START (above). */
+        if (!_selectConsumed && _vkbd.visible) {
+            hideVirtualKeyboard(true);
+        } else if (!_selectConsumed && _keypadMode) {
             _keypadMode = false;
             _ofGfx->setKeypadMode(_keypadMode);
         }
         _selectConsumed = false;
         return;
+    }
+    if (_vkbd.visible) {
+        handleVirtualKeyboardInput(state);
+        return;   /* the pad drives the key grid, not the cursor */
     }
     if (_keypadMode) {
         static const struct { uint32 btn; Common::KeyCode kc; uint16 ch; } kp[] = {
@@ -1908,28 +2132,185 @@ bool OSystem_OpenFPGA::popQueuedEvent(Common::Event &event) {
     return true;
 }
 
+bool OSystem_OpenFPGA::hasFeature(Feature f) {
+    if (f == kFeatureVirtualKeyboard)
+        return true;
+    return ModularGraphicsBackend::hasFeature(f);
+}
+
 void OSystem_OpenFPGA::setFeatureState(Feature f, bool enable) {
-    /* The SCUMM engine raises kFeatureVirtualKeyboard exactly while MI2's
-     * room-108 copy-protection screen is on (engines/scumm/room.cpp).  We
-     * latch it so pollEvent can auto-type past the screen.  Resetting the
-     * key counter re-arms the auto-bypass each time the screen appears. */
     if (f == kFeatureVirtualKeyboard) {
-        _copyProtectActive = enable;
-        _copyProtectKeys = 0;
-        warning("[cprot] copy-protection screen %s (room 108 detected)",
-                enable ? "ENTERED -> auto-fill armed, press A to submit" : "left");
+        /* Engines raise this exactly while a text field is active: SCUMM's
+         * original-GUI save-name editor (beginTextInput/endTextInput) and its
+         * Y/N prompts, SCI edit controls (kEditControl / SCI32 edit text),
+         * the AGI prompt click (port hook in agi/keyboard.cpp), ...  Act on
+         * edges only: SCI re-asserts it on every redraw of the field. */
+        if (enable == _engineTextInput)
+            return;
+        _engineTextInput = enable;
+        warning("[vkbd] engine text input %s (dock kbd %s, auto %s)",
+                enable ? "BEGIN" : "END", _dockKbPresent ? "present" : "absent",
+                vkbdAutoAllowed() ? "allowed" : "blocked");
+        if (enable) {
+            _vkbdDismissed = false;
+            if (vkbdAutoAllowed() && !_vkbd.visible)
+                showVirtualKeyboard(true);
+        } else if (_vkbd.visible && _vkbdAutoShown) {
+            hideVirtualKeyboard(false);
+        }
         return;
     }
     ModularGraphicsBackend::setFeatureState(f, enable);
 }
 
 bool OSystem_OpenFPGA::getFeatureState(Feature f) {
-    /* Report the latched virtual-keyboard state so room.cpp's
-     * "leaving room 108 -> turn it back off" path actually fires (the old
-     * stub returned false, so the engine never cleared the flag). */
     if (f == kFeatureVirtualKeyboard)
-        return _copyProtectActive;
+        return _engineTextInput;
     return ModularGraphicsBackend::getFeatureState(f);
+}
+
+/* os.ini [scummvm] virtual_keyboard = auto (default) | off | always
+ *   auto   -> pop up on engine text input only while no USB keyboard is docked
+ *   off    -> never pop up by itself (SELECT+X still opens it)
+ *   always -> pop up on engine text input even with a USB keyboard present
+ * main.cpp copies the key into ConfMan as openfpga_vkeybd. */
+enum { kVkbdModeAuto = 0, kVkbdModeOff = 1, kVkbdModeAlways = 2 };
+
+bool OSystem_OpenFPGA::vkbdAutoAllowed() {
+    if (_vkbdMode < 0) {
+        _vkbdMode = kVkbdModeAuto;
+        if (ConfMan.hasKey("openfpga_vkeybd")) {
+            const Common::String m = ConfMan.get("openfpga_vkeybd");
+            if (m.equalsIgnoreCase("off") || m.equalsIgnoreCase("false") ||
+                m.equalsIgnoreCase("no") || m == "0")
+                _vkbdMode = kVkbdModeOff;
+            else if (m.equalsIgnoreCase("always"))
+                _vkbdMode = kVkbdModeAlways;
+        }
+    }
+    if (_vkbdMode == kVkbdModeOff)
+        return false;
+    if (_vkbdMode == kVkbdModeAlways)
+        return true;
+    return !_dockKbPresent;
+}
+
+void OSystem_OpenFPGA::showVirtualKeyboard(bool autoShown) {
+    if (!_ofGfx || _vkbd.visible)
+        return;
+    if (_keypadMode) {                     /* the two overlays are exclusive */
+        _keypadMode = false;
+        _ofGfx->setKeypadMode(false);
+    }
+    /* A/B become Type/Backspace: release any mouse button the engine still
+     * sees held so it is not left stuck down under the keyboard. */
+    if (_mouseButtonL) { _mouseButtonL = false; queueMouseEvent(Common::EVENT_LBUTTONUP); }
+    if (_mouseButtonR) { _mouseButtonR = false; queueMouseEvent(Common::EVENT_RBUTTONUP); }
+    _vkbd.visible = true;
+    _vkbd.shift = false;
+    _vkbdAutoShown = autoShown;
+    _vkbdNavX = _vkbdNavY = 0;
+    _ofGfx->setVirtualKeyboard(_vkbd);
+    _ofGfx->presentOverlay();
+    warning("[vkbd] SHOW (%s)", autoShown ? "auto" : "manual SELECT+X");
+}
+
+/* remember=true records a user dismissal (SELECT, or typing on a real
+ * keyboard) so the same engine text field does not pop it straight back up;
+ * the engine's next false->true edge re-arms.  Engine-driven / hot-plug hides
+ * pass false so an unplug mid-entry can bring it back. */
+void OSystem_OpenFPGA::hideVirtualKeyboard(bool remember) {
+    if (!_vkbd.visible)
+        return;
+    _vkbd.visible = false;
+    _vkbd.shift = false;
+    if (remember && _engineTextInput)
+        _vkbdDismissed = true;
+    _vkbdAutoShown = false;
+    warning("[vkbd] HIDE (%s)", remember ? "user/typed" : "engine/hotplug");
+    if (_ofGfx) {
+        _ofGfx->setVirtualKeyboard(_vkbd);
+        _ofGfx->presentOverlay();
+    }
+}
+
+/* Re-evaluated each time the dock keyboard presence is read: a keyboard
+ * plugged in mid-entry retires the on-screen one; one unplugged mid-entry
+ * brings it back (unless the user had closed it). */
+void OSystem_OpenFPGA::updateVkbdAutoState() {
+    if (_vkbd.visible) {
+        if (_vkbdAutoShown && !vkbdAutoAllowed())
+            hideVirtualKeyboard(false);
+    } else if (_engineTextInput && !_vkbdDismissed && vkbdAutoAllowed()) {
+        showVirtualKeyboard(true);
+    }
+}
+
+/* Controller input while the on-screen keyboard is up.  Runs on BOTH service
+ * passes (pollEvent and delayMillis), like the keypad: edges are consumed by
+ * whichever pass reads them.  Returns having swallowed the pad entirely --
+ * the cursor does not move while typing. */
+void OSystem_OpenFPGA::handleVirtualKeyboardInput(const of_input_state_t &state) {
+    bool changed = false;
+
+    /* Navigation: D-pad, or the left stick past a wide threshold, moves the
+     * highlight one key per press with hold-to-repeat (300 ms, then 110 ms).
+     * Wraps at the grid edges. */
+    int navX = 0, navY = 0;
+    if (state.buttons & OF_BTN_LEFT)       navX = -1;
+    else if (state.buttons & OF_BTN_RIGHT) navX = 1;
+    if (state.buttons & OF_BTN_UP)         navY = -1;
+    else if (state.buttons & OF_BTN_DOWN)  navY = 1;
+    if (!navX && !navY) {
+        const int th = 16000;
+        if (state.joy_lx < -th) navX = -1; else if (state.joy_lx > th) navX = 1;
+        if (state.joy_ly < -th) navY = -1; else if (state.joy_ly > th) navY = 1;
+    }
+    const uint32 now = getMillis();
+    if (navX || navY) {
+        bool step = false;
+        if (navX != _vkbdNavX || navY != _vkbdNavY) {
+            step = true;
+            _vkbdNavDueMs = now + 300;
+        } else if ((int32)(now - _vkbdNavDueMs) >= 0) {
+            step = true;
+            _vkbdNavDueMs = now + 110;
+        }
+        if (step) {
+            _vkbd.col = (uint8)(((int)_vkbd.col + kVkbdCols + navX) % kVkbdCols);
+            _vkbd.row = (uint8)(((int)_vkbd.row + kVkbdRows + navY) % kVkbdRows);
+            changed = true;
+        }
+    }
+    _vkbdNavX = navX;
+    _vkbdNavY = navY;
+
+    if (state.buttons_pressed & OF_BTN_L1) { _vkbd.shift = !_vkbd.shift; changed = true; }
+    if (state.buttons_pressed & OF_BTN_R1) { _vkbd.caps  = !_vkbd.caps;  changed = true; }
+
+    if (state.buttons_pressed & OF_BTN_A) {
+        const char base = kVkbdKeys[_vkbd.row][_vkbd.col];
+        const char ch   = vkbdKeyChar(_vkbd.row, _vkbd.col, _vkbd.shift, _vkbd.caps);
+        /* Keycode = the physical (unshifted) key, ascii = the character typed,
+         * KBD_SHIFT when they differ -- the contract of the dock keyboard path
+         * (hidUsageToScummVM), which every engine here already accepts. */
+        const Common::KeyCode kc = (base == ' ') ? Common::KEYCODE_SPACE
+                                                 : (Common::KeyCode)(uint8)base;
+        const byte flags = (ch != base) ? Common::KBD_SHIFT : 0;
+        queueKey(kc, (uint16)(uint8)ch, flags);
+        if (_vkbd.shift) { _vkbd.shift = false; changed = true; }   /* one-shot */
+    } else if (state.buttons_pressed & OF_BTN_B) {
+        queueKey(Common::KEYCODE_BACKSPACE, Common::ASCII_BACKSPACE);
+    } else if (state.buttons_pressed & (OF_BTN_X | OF_BTN_START)) {
+        queueKey(Common::KEYCODE_RETURN, Common::ASCII_RETURN);
+    } else if (state.buttons_pressed & OF_BTN_Y) {
+        queueKey(Common::KEYCODE_SPACE, Common::ASCII_SPACE);
+    }
+
+    if (changed) {
+        _ofGfx->setVirtualKeyboard(_vkbd);
+        _ofGfx->presentOverlay();
+    }
 }
 
 void openfpga_show_splash(void) {

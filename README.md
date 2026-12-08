@@ -657,11 +657,32 @@ The Pocket gamepad drives the mouse-and-keyboard adventure UI:
 | R3 | `.` (skip current line of dialogue) |
 | Hold SELECT + Up/Down | Master volume (works in every game) |
 | Hold SELECT + Left/Right | Music volume (works in every game) |
-| Tap SELECT | Toggle on-screen numeric **keypad** (type codes with no keyboard) |
+| Hold SELECT + B | Escape (dismiss SCI menus / message boxes) |
+| Hold SELECT + X | Toggle the on-screen **keyboard** by hand |
+| Hold SELECT + START | Toggle the on-screen numeric **keypad** |
+| Tap SELECT | Close the keyboard / leave keypad mode |
 
-In keypad mode the face/d-pad buttons map to digits `1`–`0` and START submits
-(Enter). Copy-protection screens are auto-bypassed, but the keypad is there for
-any game that still asks for a number.
+**On-screen keyboard.** When a game asks for text (save-game names in the
+LucasArts and Sierra menus, Y/N prompts, SCI edit boxes) a translucent
+keyboard pops up over the bottom of the screen — only if **no USB keyboard is plugged into the
+dock**; with one docked you simply type. While it is up the pad drives the key
+grid instead of the cursor: D-pad / stick move the highlight, **A** types,
+**B** backspace, **X** or **START** Enter, **Y** space, **L1** shift (one key),
+**R1** caps lock, **SELECT** closes it. It hides again when the game leaves the
+text field, or the moment you type on a real keyboard. AGI parser games never
+signal text entry, so there **click the command line** (or SELECT+X) to open
+it. Set `virtual_keyboard=off` under `[scummvm]` in the instance ini to keep it
+manual-only, or `always` to pop it up even with a USB keyboard present.
+
+**Saving in LucasArts games.** START, click Save, click a slot: the slot is
+pre-filled with `Room N - date time` and the keyboard opens. Keep the name and
+press **X** (Enter) to save, or backspace over it and type your own first. To
+click elsewhere in the menu (OK, Cancel, another slot) close the keyboard with
+SELECT first, since A types while it is up.
+
+In keypad mode the face/d-pad buttons map to digits `1`–`4` (d-pad), `9`/`0`
+(L1/R1) and letters `a`–`d` (A/B/X/Y), and START submits (Enter). It is the
+quick answer for multiple-choice quizzes; the keyboard covers everything else.
 
 ---
 
@@ -698,7 +719,7 @@ standalone release.
 
 **Copy protection.** Auto-disabled (`copy_protection=false`); MI2's Dial-A-Pirate,
 Indy's passport quiz, and DOTT's manual word are skipped. If a screen still
-wants input, tap SELECT for the keypad.
+wants typed input, SELECT+X opens the keyboard (SELECT+START the keypad).
 
 **ISO sector size.** Prefer **cooked 2048**. A raw 2352 full-disc image mounts
 for data, but its appended CD-audio tracks are invisible to the port without a

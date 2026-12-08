@@ -271,7 +271,15 @@ void ScummEngine::startScene(int room, Actor *a, int objectNr) {
 	_doEffect = true;
 
 	// Hint the backend about the virtual keyboard during copy protection screens
+#ifdef NONSTANDARD_PORT
+	// openfpga: kFeatureVirtualKeyboard pops the port's on-screen keyboard, but
+	// these copy-protection screens are MOUSE-driven (the answer is read from the
+	// cursor position, see o5_stringOps), so a keyboard there would only cover
+	// the wheel and take the pad away from the cursor.  Skip the hint.
+	if (false) {
+#else
 	if (_game.id == GID_MONKEY2) {
+#endif
 		bool hasCopyProtectionScreen = true;
 
 		// The Macintosh version skips the copy protection screen with

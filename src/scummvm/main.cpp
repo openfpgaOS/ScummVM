@@ -88,6 +88,10 @@ static void showFailureTerminal() {
  *                BIN/CUE disc image carried inside the zip
  *   data_file    launcher-visible data filename (.zip, .iso, or .cue)
  *   cue_file     optional .cue member/path when data_file is an outer zip
+ *   virtual_keyboard  "auto" (default): pop up the on-screen keyboard when a
+ *                game asks for text and no USB keyboard is docked;
+ *                "off": never pop up by itself (SELECT+X still opens it);
+ *                "always": pop up even with a USB keyboard present
  */
 
 struct GameConfig {
@@ -115,6 +119,7 @@ struct GameConfig {
                              * plays the bundled Speech.xwb over the classic
                              * scripts.  Requires variant=SE + the SE pak and
                              * speech bank on the disc.  Default off. */
+    char vkeybd     [8];    /* virtual_keyboard: auto / off / always */
     char control_select_up   [16];
     char control_select_down [16];
     char control_select_left [16];
@@ -338,6 +343,7 @@ static bool loadGameConfigFromOS(GameConfig &cfg) {
     getOSConfigString("scummvm", "subdir",      cfg.subdir,      sizeof(cfg.subdir));
     cfg.cd_track_offset = of_config_get_int("scummvm", "cd_track_offset", 0);
     cfg.voices = of_config_get_bool("scummvm", "voices", 0) != 0;
+    getOSConfigString("scummvm", "virtual_keyboard", cfg.vkeybd, sizeof(cfg.vkeybd));
 
     getOSConfigString(
         "controls", "select_up",
@@ -699,6 +705,10 @@ extern "C" int main(int argc, char **argv) {
      * removes the CD-audio WAV fallback, so MI1 music goes silent --
      * that is the documented trade for MI1 voices. */
     ConfMan.setBool("use_remastered_audio", cfg.voices, gid);
+
+    /* On-screen keyboard policy (auto / off / always); the backend reads it
+     * lazily on the first engine text-input signal.  Empty = auto. */
+    ConfMan.set("openfpga_vkeybd", cfg.vkeybd, gid);
 
     /* Per-game Pocket controller-to-keyboard mappings. */
     ConfMan.set("openfpga_control_select_up",    cfg.control_select_up,    gid);

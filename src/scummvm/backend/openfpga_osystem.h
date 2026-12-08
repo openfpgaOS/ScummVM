@@ -31,6 +31,16 @@ extern "C" {
 #define OPENFPGA_SCREEN_W  640
 #define OPENFPGA_SCREEN_H  480
 
+/* On-screen keyboard view state.  OSystem_OpenFPGA owns the navigation and
+ * typing logic and mirrors this into the graphics manager, which only draws
+ * it (bottom of the framebuffer, over the game). */
+struct OpenFPGAVkbdView {
+    bool  visible;
+    uint8 row, col;     /* highlighted key */
+    bool  shift;        /* one-shot shift armed (clears after the next key) */
+    bool  caps;         /* caps lock */
+};
+
 /* ── OpenFPGAGraphicsManager ─────────────────────────────────────── */
 
 class OpenFPGAGraphicsManager : public GraphicsManager {
@@ -90,6 +100,16 @@ public:
     /* On-screen keypad legend: pollEvent pushes the controller keypad-mode
      * state here so updateScreen() can draw a visible legend over the game. */
     void setKeypadMode(bool on);
+
+    /* On-screen keyboard: pollEvent pushes the view state here and
+     * updateScreen() composites the key grid over the bottom of the frame. */
+    void setVirtualKeyboard(const OpenFPGAVkbdView &view);
+
+    /* Re-composite + flip to reflect an on-screen keyboard change made outside
+     * the engine's own updateScreen() (highlight moved from delayMillis,
+     * shown/hidden).  Same engine-frame deferral as presentCursor(), but
+     * independent of cursor visibility. */
+    void presentOverlay();
 
     /* Draw the ScummVM logo splash directly to the framebuffer (shown while
      * the engine loads, before it produces its first frame). */
@@ -178,6 +198,21 @@ private:
      * OSystem_OpenFPGA::pollEvent); draws the on-screen keypad legend. */
     bool _keypadMode;
 
+    /* On-screen keyboard view (pushed from OSystem_OpenFPGA); while visible the
+     * palette borrows indices 254 (black) and 255 (white) for the panel. */
+    OpenFPGAVkbdView _vkbd;
+
+    /* Translucent keyboard panel.  The framebuffer is palette-indexed, so the
+     * panel "dims" the game by remapping each pixel through _vkbdDim[]: the
+     * palette index whose colour is nearest to that entry at 40% brightness
+     * (black when the palette has nothing suitably darker).  Rebuilt when the
+     * palette changes while the keyboard is visible, rate-limited because
+     * palette-cycling rooms rewrite the palette every frame. */
+    uint8  _vkbdDim[256];
+    bool   _vkbdDimDirty;
+    uint32 _vkbdDimBuiltMs;
+    void   updateVkbdDimTable();
+
     /* Wall-clock (of_time_ms) of the last ENGINE-driven present (updateScreen).
      * presentCursor() skips its extra flip while this is recent, so the cursor
      * only adds GPU work when the game itself has gone quiet -- avoids doubling
@@ -203,6 +238,8 @@ private:
     void drawCursor(uint8_t *dst, uint fbW, uint fbH, uint fbStride,
                     int xOff, int yOff, uint clipW, uint clipH) const;
     void drawKeypadLegend(uint8_t *fb, uint fbW, uint fbH, uint fbStride) const;
+    void drawVirtualKeyboard(uint8_t *fb, uint fbW, uint fbH, uint fbStride,
+                             int xOff, int yOff, uint clipW, uint clipH) const;
 };
 
 /* Per-instance scummvm.ini filename, set by main() after it discovers
@@ -254,9 +291,11 @@ public:
 
     bool pollEvent(Common::Event &event) override;
 
-    /* Intercept kFeatureVirtualKeyboard (the engine's MI2 room-108
-     * copy-protection signal); all other features forward to the
-     * graphics backend. */
+    /* kFeatureVirtualKeyboard is the engines' "a text field is active" signal
+     * (SCUMM beginTextInput/endTextInput, SCI edit controls, ...).  We answer
+     * it with the on-screen keyboard, shown automatically only while no USB
+     * keyboard is docked.  All other features forward to the graphics backend. */
+    bool hasFeature(Feature f) override;
     void setFeatureState(Feature f, bool enable) override;
     bool getFeatureState(Feature f) override;
 
@@ -293,13 +332,32 @@ private:
                          * keyboard-less user can type codes (e.g. MI2's
                          * copy-protection numbers). */
 
-    /* MI2 copy-protection auto-bypass.  The engine raises
-     * kFeatureVirtualKeyboard while its room-108 code screen is up; our
-     * build accepts any digits there, so we auto-type until it clears.
-     * Capped (_copyProtectKeys) so a screen that does not auto-accept
-     * hands control back instead of spinning forever. */
-    bool _copyProtectActive;
-    int  _copyProtectKeys;
+    /* ===== On-screen keyboard =====
+     * _engineTextInput mirrors kFeatureVirtualKeyboard: true while an engine
+     * text field is active.  The keyboard auto-shows on the false->true edge
+     * when no dock keyboard is present (os.ini virtual_keyboard=auto, the
+     * default), and auto-hides when the engine clears the flag, when a dock
+     * keyboard appears, or when one is typed on.  A SELECT-close (or a typed
+     * physical key) sets _vkbdDismissed so the same text field does not pop
+     * it straight back up; the next engine edge re-arms.  SELECT+X toggles it
+     * by hand for engines that never raise the flag (AGI parser, DreamWeb).
+     * While visible the pad drives the key grid instead of the cursor:
+     *   D-pad/stick=move  A=type  B=backspace  X/START=enter  Y=space
+     *   L1=shift (one-shot)  R1=caps lock  SELECT=close */
+    bool _engineTextInput;
+    bool _dockKbPresent;      /* of_keyboard_state_t.present, cached per poll */
+    OpenFPGAVkbdView _vkbd;   /* visible/highlight/shift state (mirrored to gfx) */
+    bool _vkbdAutoShown;      /* opened by the engine signal, not by hand */
+    bool _vkbdDismissed;      /* closed by the user during this text input */
+    int  _vkbdNavX, _vkbdNavY;   /* held navigation direction (repeat tracking) */
+    uint32 _vkbdNavDueMs;     /* next auto-repeat step while a direction is held */
+    int  _vkbdMode;           /* -1 = unread; else kVkbdMode* (os.ini key) */
+
+    bool vkbdAutoAllowed();
+    void showVirtualKeyboard(bool autoShown);
+    void hideVirtualKeyboard(bool remember);
+    void updateVkbdAutoState();
+    void handleVirtualKeyboardInput(const of_input_state_t &state);
 
     /* Live volume (0..255), SELECT acts as a hold-modifier:
      *   SELECT + Up/Down    -> master output volume
