@@ -9,8 +9,8 @@
             "description": "ScummVM on openfpgaOS",
             "author": "ThinkElastic",
             "url": "",
-            "version": "1.0.10",
-            "date_release": "2026-08-26"
+            "version": "1.0.11",
+            "date_release": "2026-12-08"
         },
         "framework": {
             "target_product": "Analogue Pocket",
