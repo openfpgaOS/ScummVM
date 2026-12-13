@@ -17,9 +17,9 @@ extern "C" {
 
 #include <stdint.h>
 
-#define OF_API_VERSION_MAJOR  0
-#define OF_API_VERSION_MINOR  8
-#define OF_API_VERSION_PATCH  1
+#define OF_API_VERSION_MAJOR  1
+#define OF_API_VERSION_MINOR  0
+#define OF_API_VERSION_PATCH  0
 
 /* Packed version: major(8).minor(8).patch(8) in bits [23:0] */
 #define OF_VERSION(maj, min, pat) \
