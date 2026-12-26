@@ -342,7 +342,8 @@ void ScummEngine::beginTextInput() {
 	Common::Keymapper *keymapper = _system->getEventManager()->getKeymapper();
 	Common::Keymap *engineDefault = keymapper->getKeymap("engine-default");
 
-	engineDefault->setEnabled(false);
+	if (engineDefault)
+		engineDefault->setEnabled(false);
 	_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, true);
 }
 
@@ -350,7 +351,8 @@ void ScummEngine::endTextInput() {
 	Common::Keymapper *keymapper = _system->getEventManager()->getKeymapper();
 	Common::Keymap *engineDefault = keymapper->getKeymap("engine-default");
 
-	engineDefault->setEnabled(true);
+	if (engineDefault)
+		engineDefault->setEnabled(true);
 	_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, false);
 }
 
