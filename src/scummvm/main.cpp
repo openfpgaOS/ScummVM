@@ -63,12 +63,12 @@ static void status(const char *msg) {
     if (g_statusRow >= 29) g_statusRow = 1;
 }
 
-static void showFailureTerminal() {
+static void showTerminal() {
     of_video_set_display_mode(OF_DISPLAY_TERMINAL);
 }
 
 [[noreturn]] static void halt(const char *msg) {
-    showFailureTerminal();
+    showTerminal();
     status(msg);
     for (;;) { of_input_poll(); usleep(100 * 1000); }
 }
@@ -573,7 +573,7 @@ extern "C" int main(int argc, char **argv) {
     if (!zipPath[0] && !isoPath[0] && !cuePath[0]) {
         /* Diagnostic: list every file the launcher actually exposed so we
          * can see what was bound and what's missing. */
-        showFailureTerminal();
+        showTerminal();
         status("ERROR: instance is missing its game data file.");
         status("  expected:");
         statusExpectedDataFile(cfg, cfgLoaded);
@@ -940,20 +940,20 @@ extern "C" int main(int argc, char **argv) {
     Common::Error result = engine->run();
 
     /* Engine returned.  Persist any config flush staged in the game's final
-     * moments (blocking is harmless here), keep the framebuffer up -- the
-     * console is reserved for crashes now (halt() / fatalError()).  Log the
-     * exit code over UART and wait for START with the last game frame still
-     * on screen. */
+     * moments (blocking is harmless here), then say so on the console: the
+     * last picture of the game alone looks like a hang.  The OS leaves the
+     * console on screen when the program returns. */
     openfpga_config_commit_pending();
-    snprintf(buf, sizeof(buf), "Game ended: %d", result.getCode());
-    status(buf);
-
     metaEngine.deleteInstance(engine, game, nullptr);
 
-    for (;;) {
-        of_input_poll();
-        if (of_btn_pressed(OF_BTN_START)) break;
-        usleep(16 * 1000);
+    showTerminal();
+    printf("\x1b[2J");
+    g_statusRow = 14;
+    status("        The game has ended.");
+    status(" Open it again from the Pocket's menu.");
+    if (result.getCode() != Common::kNoError) {
+        snprintf(buf, sizeof(buf), "        (code %d)", result.getCode());
+        status(buf);
     }
 
     g_system->destroy();
