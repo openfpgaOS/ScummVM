@@ -684,6 +684,12 @@ In keypad mode the face/d-pad buttons map to digits `1`–`4` (d-pad), `9`/`0`
 (L1/R1) and letters `a`–`d` (A/B/X/Y), and START submits (Enter). It is the
 quick answer for multiple-choice quizzes; the keyboard covers everything else.
 
+**Xbox controller.** With a ChisLink in the link port, one Xbox Wireless Controller
+works as player 1, without the dock. It connects by itself after the start, which
+can take 30 seconds. The first time, hold its pair button until the light blinks
+fast. View is Select and Menu is Start.
+It uses the table above.
+
 ---
 
 ## Tips, tricks & troubleshooting
