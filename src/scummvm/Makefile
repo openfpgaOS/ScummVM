@@ -36,16 +36,23 @@ LABEL_scumm = lucasarts
 # scoped to the sci ELF only -- UC_sci=SCI yields -DENABLE_SCI, never SCI32.
 EXTRA_DEFS_sci = -DENABLE_SCI32
 
+# SCUMM v7 (Full Throttle, The Dig) and v8 (The Curse of Monkey Island).
+# Data files compressed with the ScummVM tools do not work: they need zlib, which compat/zlib_stub.cpp does not provide.
+EXTRA_DEFS_scumm = -DENABLE_SCUMM_7_8
+
 # SCUMM needs a curated source set, not a naive glob (engines/scumm/ pulls all of
-# he/ = Humongous, which needs ENABLE_HE). Mirror the classic set: drop the
-# v7/v8 SMUSH bits, take only the few he/ files base SCUMM needs. An engine with
+# he/ = Humongous, which needs ENABLE_HE). Take v0-v8 and only the few he/ files
+# base SCUMM needs. An engine with
 # SRCS_<id> defined uses it verbatim instead of the wildcard.
-SCUMM_EXCLUDE = %/dialog-createsession.cpp %/dialog-sessionselector.cpp %/nut_renderer.cpp %/string_v7.cpp %/script_v8.cpp
+SCUMM_EXCLUDE = %/dialog-createsession.cpp %/dialog-sessionselector.cpp
 SRCS_scumm = $(filter-out $(SCUMM_EXCLUDE), $(wildcard $(SCUMMVM)/engines/scumm/*.cpp)) \
 	$(wildcard $(SCUMMVM)/engines/scumm/imuse/*.cpp) \
 	$(wildcard $(SCUMMVM)/engines/scumm/imuse/drivers/*.cpp) \
 	$(wildcard $(SCUMMVM)/engines/scumm/players/*.cpp) \
 	$(wildcard $(SCUMMVM)/engines/scumm/macgui/*.cpp) \
+	$(wildcard $(SCUMMVM)/engines/scumm/imuse_digi/*.cpp) \
+	$(wildcard $(SCUMMVM)/engines/scumm/insane/*.cpp) \
+	$(wildcard $(SCUMMVM)/engines/scumm/smush/*.cpp) \
 	$(SCUMMVM)/engines/scumm/he/mixer_he.cpp \
 	$(SCUMMVM)/engines/scumm/he/resource_he.cpp \
 	$(SCUMMVM)/engines/scumm/he/script_v60he.cpp \
@@ -129,7 +136,7 @@ CONFIG_SHADOW = $(GENDIR)/config.h
 # trimmed per-ELF by --gc-sections.
 # ENABLE_SCI32 must be in the CORE union too: video/coktel_decoder.cpp (libcore)
 # is gated on it, and sci's video32.o needs its VMD/IMD decoders at link time.
-CORE_ENGINE_FLAGS = -DENABLE_SCUMM -DENABLE_SCI -DENABLE_SCI32 -DENABLE_AGI -DENABLE_DREAMWEB
+CORE_ENGINE_FLAGS = -DENABLE_SCUMM -DENABLE_SCUMM_7_8 -DENABLE_SCI -DENABLE_SCI32 -DENABLE_AGI -DENABLE_DREAMWEB
 CORE_CXXFLAGS = -I$(GENDIR) $(CXXFLAGS) $(CORE_ENGINE_FLAGS)
 
 # src path -> object path under $(BUILD)/obj  (../sdk/foo -> up/sdk/foo)

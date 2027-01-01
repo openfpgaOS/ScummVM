@@ -1,0 +1,23 @@
+{
+    "instance": {
+        "magic": "APF_VER_1",
+        "variant_select": { "id": 666, "select": false },
+        "data_slots": [
+            { "id": 1,  "filename": "os.bin" },
+            { "id": 2,  "filename": "dig_os.ini" },
+            { "id": 3,  "filename": "scummvm_lucasarts.elf" },
+            { "id": 4,  "filename": "dig.iso" },
+            { "id": 5,  "filename": "bank.ofsf" },
+            { "id": 9,  "filename": "dig.ini" },
+            { "id": 10, "filename": "dig_0.sav" },
+            { "id": 11, "filename": "dig_1.sav" },
+            { "id": 12, "filename": "dig_2.sav" },
+            { "id": 13, "filename": "dig_3.sav" },
+            { "id": 14, "filename": "dig_4.sav" },
+            { "id": 15, "filename": "dig_5.sav" },
+            { "id": 16, "filename": "dig_6.sav" },
+            { "id": 17, "filename": "dig_7.sav" },
+            { "id": 18, "filename": "dig_8.sav" }
+        ]
+    }
+}

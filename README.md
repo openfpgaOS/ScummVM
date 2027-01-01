@@ -49,11 +49,12 @@ The build ships **one ELF per engine**, all sharing a single compiled-once core:
 
 | Engine | ELF | Covers | Status |
 |--------|-----|--------|--------|
-| SCUMM (v0–v6) | `scummvm_lucasarts.elf` | LucasArts: Maniac Mansion → *The Dig*-era v6 | working |
+| SCUMM (v0–v6) | `scummvm_lucasarts.elf` | LucasArts: Maniac Mansion → Sam & Max | working |
+| SCUMM (v7, v8) | `scummvm_lucasarts.elf` | Full Throttle, The Dig, The Curse of Monkey Island | opening, first scene, menu and saving work in simulation; not yet run on a Pocket |
 | SCI (SCI0/1/1.1; **not** SCI32) | `scummvm_sci.elf` | Sierra SCI: Leisure Suit Larry, Space Quest, Freddy Pharkas, … | working — extensively exercised by the LSL & Space Quest sets (LSL3 verified end-to-end: quiz, music, intro, save) |
 | AGI | `scummvm_agi.elf` | Sierra AGI: King's Quest I–III, Space Quest I–II, … | builds clean; first packaged instance (SQ2) not yet runtime-verified |
 
-SCUMM v7/v8 and Humongous Entertainment stay off; SCI32 (needs 16-bit RGB) is
+Humongous Entertainment stays off; SCI32 (needs 16-bit RGB) is
 excluded — so e.g. the Space Quest 6 disc will not run. Each game's `os.ini`
 points `[os] ELF=` at the ELF for its engine, so adding an AGI or SCI game is
 **config only — no rebuild**. The one exception is a game that needs a new
@@ -80,6 +81,9 @@ slot-4 image and are disambiguated by `subdir=` (see
 | Loom | `loom` | `VGA` | CD audio (CDDA.SOU) |
 | Day of the Tentacle | `tentacle` | — | iMUSE MIDI |
 | Sam & Max Hit the Road | `samnmax` | — | iMUSE MIDI |
+| Full Throttle | `ft` | — | digital (in the game files) |
+| The Dig | `dig` | — | digital (in the game files) |
+| The Curse of Monkey Island | `comi` | — | digital (in the game files) |
 
 **Leisure Suit Larry "Greatest Hits" (SCI, `scummvm_sci.elf`)** — shared
 `lsl-gham.iso`, one `subdir` per game. Startup copy-protection / age gates are
@@ -506,6 +510,28 @@ The engine looks files up by **bare basename** through SearchMan, and the
 backend adds a flat search pass, so files in subdirectories of the ISO are still
 found. Keep critical names un-truncated (e.g. `SPEECH.INFO`, `CDDA.SOU`).
 
+**Full Throttle and The Dig** need the original CD version as a cooked ISO
+(`ft.iso`, `dig.iso`) with the `VIDEO` folder (and `DATA` for Full Throttle), not
+only the `.LA0`/`.LA1` files. On the CDs the games are in the folders
+`DIG` and `RESOURCE`, which `subdir=` in `dig_os.ini` and `ft_os.ini` names; remove
+that line for an image without the folder. The Remastered edition and files compressed with
+the ScummVM tools do not work. In Full Throttle's bike fights the D-pad steers,
+A attacks and B changes the weapon; SELECT + B (Escape) skips a video.
+
+**The Curse of Monkey Island** comes on two CDs. The port has no disc swapping, so
+`comi.iso` has to hold the files of both. Make it from your two CD images:
+
+```bash
+python3 scripts/convert/build_comi_iso.py disc1.iso disc2.iso -o comi.iso
+```
+
+The script also takes folders: a mounted CD, or the folder of the Steam or GOG
+version given twice. It needs Python 3 and about 2.5 GB of free space. By hand, an ISO
+with `COMI.LA0`, `COMI.LA1`, `COMI.LA2` and the files of both `RESOURCE` folders works too.
+Hold A for about a second on an object for the action menu; B opens the inventory.
+START opens the game's own menu; a save may be left without a name. In the busiest
+parts of the videos some pictures are skipped.
+
 ### ZIP (`.zip`)
 
 A zip of the game files; set `data_type=zip` (or leave default — `.zip` is
@@ -592,6 +618,7 @@ packagers. Pure-Python (numpy for audio) unless noted — no mkisofs/bsdtar.
 | `lib_cdda.py` | Transcode raw 16-bit stereo PCM ⇄ ScummVM `CDDA.SOU` (Loom CD audio) |
 | `lib_cuebin.py` | Assemble a single-file `MODE1/2352 + CDDA` `.bin/.cue` the port's cue parser accepts |
 | `build_loom_iso.py` | Loom CD: transcode the raw image's appended CD audio → `CDDA.SOU`, repack the data iso with it. `--raw loom.iso --data loom_2048.iso` |
+| `build_comi_iso.py` | The Curse of Monkey Island: join the two CDs in one slot-4 ISO. `build_comi_iso.py disc1.iso disc2.iso -o comi.iso` |
 | `build_monkey_iso.sh` | MI1/MI2 **Special Edition** from Steam data: SE voices + music, slim pak, into a slot-4 ISO. `build_monkey_iso.sh [monkey1\|monkey2\|all]` |
 | `build_mi1_music.py` | Decode MI1's SE music bank → port-playable CD-audio WAVs (ffmpeg) |
 | `build_mi1_speech.py` | Repack/shrink MI1's SE `Speech.xwb` (MS-ADPCM or downsampled PCM) |

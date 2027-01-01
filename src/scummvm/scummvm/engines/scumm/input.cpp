@@ -427,9 +427,14 @@ void ScummEngine::processInput() {
 		if (s_introSkipArmed) {
 			if (vm.cutSceneStackPointer != 0) {
 				s_enteredFirstCut = true;
-				if (_leftBtnPressed & msClicked) {
+				if ((_leftBtnPressed & msClicked) && !isInsaneActive()) {
 					_leftBtnPressed &= ~(msClicked | msDown);
-					abortCutscene();
+					// v7: the opening is a SMUSH video, which only the
+					// Escape key path stops (ScummEngine_v7::processKeyboard)
+					if (isSmushActive())
+						lastKeyHit = Common::KeyState(Common::KEYCODE_ESCAPE);
+					else
+						abortCutscene();
 					s_introSkipArmed = false;
 				}
 			} else if (s_enteredFirstCut) {

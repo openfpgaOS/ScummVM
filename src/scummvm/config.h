@@ -21,9 +21,9 @@
  * directly; the shipped multi-ELF build (scummvm_lucasarts/agi/sci) ignores it
  * and generates per-engine plugin/detection tables instead.
  *
- * SCUMM_7_8 (v7/v8 SMUSH) and HE (Humongous) stay off in all builds. */
+ * SCUMM_7_8 (v7/v8 SMUSH) is switched on in the Makefile (EXTRA_DEFS_scumm).
+ * HE (Humongous) stays off in all builds. */
 #define ENABLE_SCUMM 1
-/* Do NOT define ENABLE_SCUMM_7_8 — we only want v0-v6 */
 /* Do NOT define ENABLE_HE — no Humongous Entertainment games */
 
 /* Feature flags */

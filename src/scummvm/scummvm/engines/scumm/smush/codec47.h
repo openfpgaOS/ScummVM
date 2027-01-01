@@ -54,6 +54,7 @@ private:
 public:
 	SmushDeltaGlyphsDecoder(int width, int height);
 	~SmushDeltaGlyphsDecoder();
+	// dst may be null if the picture is not needed, only the decoder's state
 	bool decode(byte *dst, const byte *src);
 };
 

@@ -28,6 +28,7 @@ adding a new game rather than re-implementing ISO/CDDA handling.
 | Script | Game(s) | Produces |
 |--------|---------|----------|
 | `build_loom_iso.py` | Loom VGA/CD | a slot-4 ISO with the data files **plus** `CDDA.SOU` transcoded from a raw full-disc rip, at the exact frame origin the engine expects (`--raw loom.iso --data loom_2048.iso`). |
+| `build_comi_iso.py` | The Curse of Monkey Island | one slot-4 ISO with the files of both CDs (`disc1.iso disc2.iso -o comi.iso`; a folder works in place of an image). |
 | `build_monkey_iso.sh` | MI1 / MI2 Special Edition | slot-4 ISOs with SE voices (+ MI1 CD music) from a Steam SE install. Override the source dirs with `--mi1-dir` / `--mi2-dir` (defaults to `$HOME/.local/share/Steam/...`, or set `$STEAM_COMMON`). |
 | `build_mi1_music.py` | MI1 SE | decode the SE music bank → port-playable CD-audio WAVs (needs `ffmpeg`). |
 | `build_mi1_speech.py` | MI1 SE | repack/shrink `Speech.xwb` (MS-ADPCM or downsampled PCM). |

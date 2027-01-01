@@ -16,9 +16,15 @@
 #define OPENFPGA_MAX_SAVES   9
 #define OPENFPGA_SAVE_SIZE   (256 * 1024)
 #define SAVE_MAGIC           0x53564D53u   /* 'SVMS' */
+#define SAVE_MAGIC_PACKED    0x50564D53u   /* 'SMVP': openfpga_save_pack.h */
+#define SAVE_MAGIC_LZ        0x5A4C4D53u   /* 'SMLZ': openfpga_save_pack.h */
 #define SAVE_NAME_MAX        64
 #define SAVE_HEADER_SIZE     (4 + SAVE_NAME_MAX + 4)
 #define SAVE_DATA_MAX        (OPENFPGA_SAVE_SIZE - SAVE_HEADER_SIZE)
+/* Largest save an engine may write.  One that does not fit in a slot is packed;
+ * one that fits is stored as is, readable by older builds. */
+#define SAVE_RAW_MAX         (1024 * 1024)
+#define SAVE_PACK_FROM       SAVE_DATA_MAX
 
 struct SaveSlotHeader {
     uint32 magic;

@@ -52,6 +52,10 @@
 
 #include "common/compression/deflate.h"
 
+#ifdef NONSTANDARD_PORT
+extern "C" uint32 openfpga_mixer_output_latency_ms(void);
+#endif
+
 namespace Scumm {
 
 static const int MAX_STRINGS = 200;
@@ -552,6 +556,9 @@ void SmushPlayer::handleIACT(int32 subSize, Common::SeekableReadStream &b) {
 }
 
 void SmushPlayer::handleTextResource(uint32 subType, int32 subSize, Common::SeekableReadStream &b) {
+	if (_skipDrawing)
+		return;
+
 	int pos_x = b.readSint16LE();
 	int pos_y = b.readSint16LE();
 	int flags = b.readSint16LE();
@@ -790,7 +797,7 @@ void SmushPlayer::decodeFrameObject(int codec, const uint8 *src, int left, int t
 		if (!_deltaGlyphsCodec)
 			_deltaGlyphsCodec = new SmushDeltaGlyphsDecoder(width, height);
 		if (_deltaGlyphsCodec)
-			_deltaGlyphsCodec->decode(_dst, src);
+			_deltaGlyphsCodec->decode(_skipDrawing ? nullptr : _dst, src);
 		break;
 	case SMUSH_CODEC_UNCOMPRESSED:
 		// Used by Full Throttle Classic (from Remastered)
@@ -1241,8 +1248,23 @@ void SmushPlayer::play(const char *filename, int32 speed, int32 offset, int32 st
 
 	int skipped = 0;
 
+#ifdef NONSTANDARD_PORT
+	// At 640x480 each copy of the picture takes a noticeable part of the time
+	// there is for it. Draw straight into the screen the backend shows.
+	byte *const screenPixels = _dst;
+	if (_vm->_game.id == GID_CMI && !_insanity) {
+		Graphics::Surface *screen = _vm->_system->lockScreen();
+		if (screen && screen->pitch == _vm->_screenWidth && screen->h == _vm->_screenHeight && screen->format.bytesPerPixel == 1) {
+			_directToScreen = true;
+			_dst = (byte *)screen->getPixels();
+		}
+		_vm->_system->unlockScreen();
+	}
+#endif
+
 	for (;;) {
 		bool skipFrame = false;
+		bool late = false;
 
 		if (!_paused) {
 			uint32 now, elapsed;
@@ -1258,6 +1280,13 @@ void SmushPlayer::play(const char *filename, int32 speed, int32 offset, int32 st
 			} else if (_vm->_mixer->isSoundHandleActive(*_IACTchannel)) {
 				// Curse of Monkey Island SMUSH files.
 				elapsed = _vm->_mixer->getSoundElapsedTime(*_IACTchannel);
+#ifdef NONSTANDARD_PORT
+				// This is the time of the last mixed sample. The backend mixes
+				// ahead of the output (250 ms at 640x480), which would make
+				// every frame look late and skip 10 of 11.
+				const uint32 queued = openfpga_mixer_output_latency_ms();
+				elapsed = elapsed > queued ? elapsed - queued : 0;
+#endif
 			} else {
 				// For other SMUSH files, we don't necessarily have any
 				// one channel to sync against, so we have to use
@@ -1271,7 +1300,20 @@ void SmushPlayer::play(const char *filename, int32 speed, int32 offset, int32 st
 					skipFrame = true;
 				else
 					skipFrame = false;
+				if (_directToScreen) {
+					late = elapsed >= ((_frame - _startFrame) * 1000) / _speed + 20;
+					// Decide now whether to show this picture
+					if (skipFrame && ++skipped > 5)
+						skipFrame = false;
+					if (!skipFrame)
+						skipped = 0;
+					_skipDrawing = skipFrame;
+				}
 				timerCallback();
+				if (_skipDrawing) {
+					_skipDrawing = false;
+					_updateNeeded = false;
+				}
 			}
 
 			_vm->scummLoop_handleSound();
@@ -1286,7 +1328,8 @@ void SmushPlayer::play(const char *filename, int32 speed, int32 offset, int32 st
 		_vm->processInput();
 
 		if (!_paused) {
-			if (_palDirtyMax >= _palDirtyMin) {
+			// A skipped picture's palette waits for the next one shown
+			if (_palDirtyMax >= _palDirtyMin && !(_directToScreen && skipFrame)) {
 				// Apply gamma correction for Mac versions
 				if (_vm->_macScreen) {
 					byte palette[768];
@@ -1307,7 +1350,14 @@ void SmushPlayer::play(const char *filename, int32 speed, int32 offset, int32 st
 				_palDirtyMin = 256;
 				skipFrame = false;
 			}
-			if (skipFrame) {
+			if (_directToScreen) {
+				if (_updateNeeded) {
+					_vm->_system->lockScreen();
+					_vm->_system->unlockScreen();
+					_vm->_system->updateScreen();
+					_updateNeeded = false;
+				}
+			} else if (skipFrame) {
 				if (++skipped > 10) {
 					skipFrame = false;
 					skipped = 0;
@@ -1350,8 +1400,16 @@ void SmushPlayer::play(const char *filename, int32 speed, int32 offset, int32 st
 			_vm->_system->updateScreen();
 		}
 
-		_vm->_system->delayMillis(10);
+		_vm->_system->delayMillis(late ? 1 : 10);
 	}
+
+#ifdef NONSTANDARD_PORT
+	if (_directToScreen) {
+		memcpy(screenPixels, _dst, _vm->_screenWidth * _vm->_screenHeight);
+		_dst = screenPixels;
+		_directToScreen = false;
+	}
+#endif
 
 	release();
 

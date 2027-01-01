@@ -8,6 +8,7 @@
 
 #define FORBIDDEN_SYMBOL_ALLOW_ALL
 #include "openfpga_save.h"
+#include "openfpga_save_pack.h"
 
 #include "common/debug.h"
 #include "common/memstream.h"
@@ -31,7 +32,9 @@ extern void openfpga_mixer_pump_only(void);
 namespace {
 
 char g_savePaths[OPENFPGA_MAX_SAVES][256];
-byte g_saveWriteBuffer[SAVE_DATA_MAX];
+byte g_saveWriteBuffer[SAVE_RAW_MAX];
+byte g_savePackBuffer[SAVE_DATA_MAX];
+uint32_t g_saveLzHead[SAVE_LZ_HASH];
 bool g_saveWriteInUse = false;
 
 FILE *openSlot(int slot, const char *mode) {
@@ -72,6 +75,34 @@ bool patternMatch(const char *name, const char *pat) {
     return *pat == '\0' && *name == '\0';
 }
 
+/* The Curse of Monkey Island saves a temporary state ("comi.c01") each time its
+ * menu opens and restores it on "Return to Game".  Keep that one in RAM: on the
+ * card it would occupy one of the nine slots for good, and with nine real saves
+ * the menu could not return to the game.  Other games' temporary saves stay on
+ * the card, where a later session can find them. */
+byte *g_tempSave = nullptr;
+uint32 g_tempSaveSize = 0;
+char g_tempSaveName[SAVE_NAME_MAX];
+
+bool isSaveMagic(uint32 magic) {
+    return magic == SAVE_MAGIC || magic == SAVE_MAGIC_PACKED || magic == SAVE_MAGIC_LZ;
+}
+
+bool isRamSave(const char *name) {
+    return strncmp(name, "comi.c", 6) == 0;
+}
+
+void dropRamSave() {
+    free(g_tempSave);
+    g_tempSave = nullptr;
+    g_tempSaveSize = 0;
+    g_tempSaveName[0] = '\0';
+}
+
+bool haveRamSave(const char *name) {
+    return g_tempSave && strcmp(g_tempSaveName, name) == 0;
+}
+
 /* Fixed-buffer write stream matching the Doom port's save model:
  * accumulate one complete save in RAM, then write it to the registered
  * nonvolatile slot name with stdio and use fclose() as the commit result.
@@ -97,12 +128,12 @@ public:
             return 0;
         }
 
-        if (_pos > SAVE_DATA_MAX) {
+        if (_pos > SAVE_RAW_MAX) {
             _err = true;
             return 0;
         }
 
-        uint32 writable = SAVE_DATA_MAX - _pos;
+        uint32 writable = SAVE_RAW_MAX - _pos;
         uint32 toWrite = dataSize > writable ? writable : dataSize;
         if (toWrite) {
             memcpy(g_saveWriteBuffer + _pos, dataPtr, toWrite);
@@ -112,8 +143,8 @@ public:
         }
         if (toWrite != dataSize) {
             if (!_err)
-                warning("[save] '%s' exceeds the %u-byte slot -- save aborted",
-                        _name.c_str(), (uint32)SAVE_DATA_MAX);
+                warning("[save] '%s' exceeds the %u-byte limit -- save aborted",
+                        _name.c_str(), (uint32)SAVE_RAW_MAX);
             _err = true;
         }
         return toWrite;
@@ -139,7 +170,7 @@ public:
             return false;
         }
 
-        if (target < 0 || target > (int64)SAVE_DATA_MAX) {
+        if (target < 0 || target > (int64)SAVE_RAW_MAX) {
             _err = true;
             return false;
         }
@@ -183,16 +214,40 @@ private:
             return;
         }
 
+        if (isRamSave(_name.c_str())) {
+            dropRamSave();
+            g_tempSave = (byte *)malloc(_size ? _size : 1);
+            if (!g_tempSave) { _err = true; return; }
+            memcpy(g_tempSave, g_saveWriteBuffer, _size);
+            g_tempSaveSize = _size;
+            snprintf(g_tempSaveName, sizeof(g_tempSaveName), "%s", _name.c_str());
+            return;
+        }
+
+        const byte *payload = g_saveWriteBuffer;
         uint32 dataLen = _size;
+        uint32 magic = SAVE_MAGIC;
+        if (dataLen >= SAVE_PACK_FROM) {
+            payload = g_savePackBuffer;
+            dataLen = savePack(g_savePackBuffer, sizeof(g_savePackBuffer),
+                               g_saveWriteBuffer, _size);
+            magic = SAVE_MAGIC_PACKED;
+            if (dataLen == 0 || dataLen >= SAVE_DATA_MAX) {
+                dataLen = saveLzPack(g_savePackBuffer, sizeof(g_savePackBuffer),
+                                     g_saveWriteBuffer, _size, g_saveLzHead);
+                magic = SAVE_MAGIC_LZ;
+            }
+        }
         uint32 totalLen = dataLen + (uint32)sizeof(SaveSlotHeader);
-        if (dataLen > SAVE_DATA_MAX) {
-            warning("[save] '%s' too large: payload=%u max=%u",
-                    _name.c_str(), dataLen, (uint32)SAVE_DATA_MAX);
+        /* A full slot is refused on load (see openForLoading). */
+        if ((dataLen == 0 && _size != 0) || dataLen >= SAVE_DATA_MAX) {
+            warning("[save] '%s' too large: size=%u max=%u",
+                    _name.c_str(), _size, (uint32)SAVE_DATA_MAX);
             _err = true;
             return;
         }
 
-        /* Payload vs the 256 KB slot cap (saves are raw -- zlib is stubbed);
+        /* Payload vs the 256 KB slot cap (zlib is stubbed);
          * enable debuglevel 1 to watch for saves creeping toward the cap. */
         debug(1, "[save] slot=%d name='%s' payload=%u/%u total=%u",
               _slot, _name.c_str(), dataLen, (uint32)SAVE_DATA_MAX, totalLen);
@@ -219,11 +274,11 @@ private:
         hdr.dataLen = dataLen;
 
         if (!writeExact(f, &hdr, sizeof(hdr)) ||
-            !writeExact(f, g_saveWriteBuffer, dataLen)) {
+            !writeExact(f, payload, dataLen)) {
             _err = true;
         }
         if (!_err) {
-            hdr.magic = SAVE_MAGIC;
+            hdr.magic = magic;
             if (fseek(f, 0, SEEK_SET) != 0 ||
                 !writeExact(f, &hdr, sizeof(hdr)))
                 _err = true;
@@ -266,7 +321,7 @@ bool OpenFPGASaveFileManager::readHeader(int slot, SaveSlotHeader *hdr) {
      * is playing. */
     openfpga_mixer_pump_only();
     if (n != sizeof(SaveSlotHeader)) return false;
-    if (hdr->magic != SAVE_MAGIC) return false;
+    if (!isSaveMagic(hdr->magic)) return false;
     if (hdr->dataLen == 0 || hdr->dataLen > SAVE_DATA_MAX) return false;
     hdr->filename[SAVE_NAME_MAX - 1] = '\0';
     return hdr->filename[0] != '\0';
@@ -364,6 +419,14 @@ Common::InSaveFile *OpenFPGASaveFileManager::openRawFile(const Common::String &n
 }
 
 Common::InSaveFile *OpenFPGASaveFileManager::openForLoading(const Common::String &name) {
+    if (isRamSave(name.c_str())) {
+        if (!haveRamSave(name.c_str())) return nullptr;
+        byte *copy = (byte *)malloc(g_tempSaveSize ? g_tempSaveSize : 1);
+        if (!copy) return nullptr;
+        memcpy(copy, g_tempSave, g_tempSaveSize);
+        return new Common::MemoryReadStream(copy, g_tempSaveSize, DisposeAfterUse::YES);
+    }
+
     int slot = findSlotByName(name.c_str());
     if (slot < 0) return nullptr;
 
@@ -372,7 +435,8 @@ Common::InSaveFile *OpenFPGASaveFileManager::openForLoading(const Common::String
 
     SaveSlotHeader hdr;
     if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
-        hdr.magic != SAVE_MAGIC || hdr.dataLen == 0 ||
+        !isSaveMagic(hdr.magic) ||
+        hdr.dataLen == 0 ||
         hdr.dataLen > SAVE_DATA_MAX ||
         strncmp(hdr.filename, name.c_str(), SAVE_NAME_MAX) != 0) {
         fclose(f);
@@ -418,6 +482,22 @@ Common::InSaveFile *OpenFPGASaveFileManager::openForLoading(const Common::String
     }
     fclose(f);
 
+    if (hdr.magic != SAVE_MAGIC) {
+        const uint32 rawLen = savePackRawSize(data, hdr.dataLen);
+        byte *raw = (rawLen && rawLen <= SAVE_RAW_MAX) ? (byte *)malloc(rawLen) : nullptr;
+        const bool ok = raw && (hdr.magic == SAVE_MAGIC_LZ
+                                ? saveLzUnpack(raw, rawLen, data, hdr.dataLen)
+                                : saveUnpack(raw, rawLen, data, hdr.dataLen));
+        free(data);
+        if (!ok) {
+            warning("[save] '%s' is damaged; refusing to load it", name.c_str());
+            free(raw);
+            return nullptr;
+        }
+        data = raw;
+        hdr.dataLen = rawLen;
+    }
+
     /* MemoryReadStream takes ownership of `data`; it will free() it. */
     return new Common::MemoryReadStream(data, hdr.dataLen, DisposeAfterUse::YES);
 }
@@ -427,6 +507,8 @@ Common::OutSaveFile *OpenFPGASaveFileManager::openForSaving(const Common::String
         setError(Common::kWritingFailed, "A save is already in progress");
         return nullptr;
     }
+    if (isRamSave(name.c_str()))
+        return new Common::OutSaveFile(new SlotOutStream(-1, name));
     int slot = findSlotByName(name.c_str());
     if (slot < 0) slot = findFreeSlot();
     if (slot < 0) {
@@ -434,12 +516,18 @@ Common::OutSaveFile *OpenFPGASaveFileManager::openForSaving(const Common::String
         return nullptr;
     }
     /* zlib is stubbed in this build, so `compress` is a no-op even via
-     * wrapCompressedWriteStream — skip it entirely and write raw. */
+     * wrapCompressedWriteStream — skip it entirely.  SlotOutStream packs a
+     * save that would not fit. */
     (void)compress;
     return new Common::OutSaveFile(new SlotOutStream(slot, name));
 }
 
 bool OpenFPGASaveFileManager::removeSavefile(const Common::String &name) {
+    if (isRamSave(name.c_str())) {
+        const bool had = haveRamSave(name.c_str());
+        if (had) dropRamSave();
+        return had;
+    }
     int slot = findSlotByName(name.c_str());
     if (slot < 0) return false;
     /* Open for write, close immediately: produces a 0-byte slot that
@@ -465,5 +553,6 @@ void OpenFPGASaveFileManager::updateSavefilesList(Common::StringArray &lockedFil
 }
 
 bool OpenFPGASaveFileManager::exists(const Common::String &name) {
+    if (isRamSave(name.c_str())) return haveRamSave(name.c_str());
     return findSlotByName(name.c_str()) >= 0;
 }

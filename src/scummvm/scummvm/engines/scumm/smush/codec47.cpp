@@ -28,6 +28,26 @@
 
 namespace Scumm {
 
+#if defined(NONSTANDARD_PORT) && defined(SCUMM_LITTLE_ENDIAN)
+
+// Every block is written at an address aligned to its width (the frame buffers
+// are, and the width is a multiple of 8); only the source of a copy may not be.
+// Assemble an unaligned word from the two aligned ones it lies in, so that no
+// misaligned access is needed and nothing outside those words is read.
+static inline uint32 loadWord(const byte *src) {
+	const uint32 shift = ((uintptr)src & 3) * 8;
+	const uint32 *w = (const uint32 *)((uintptr)src & ~(uintptr)3);
+	return shift ? (w[0] >> shift) | (w[1] << (32 - shift)) : w[0];
+}
+
+#define COPY_4X1_LINE(dst, src) *(uint32 *)(dst) = loadWord(src)
+#define COPY_2X1_LINE(dst, src) \
+	*(uint16 *)(dst) = (uint16)((src)[0] | ((src)[1] << 8))
+#define FILL_4X1_LINE(dst, val) *(uint32 *)(dst) = (val) * 0x01010101U
+#define FILL_2X1_LINE(dst, val) *(uint16 *)(dst) = (uint16)((val) * 0x0101U)
+
+#else
+
 #if defined(SCUMM_NEED_ALIGNMENT)
 
 #define COPY_4X1_LINE(dst, src) \
@@ -68,6 +88,31 @@ namespace Scumm {
 		(dst)[0] = val;         \
 		(dst)[1] = val;         \
 	} while (0)
+
+#endif
+
+static inline void copyBlock8(byte *dst, const byte *src, int pitch) {
+#if defined(NONSTANDARD_PORT) && defined(SCUMM_LITTLE_ENDIAN)
+	const uint32 shift = ((uintptr)src & 3) * 8;
+	if (shift) {
+		const uint32 *s = (const uint32 *)((uintptr)src & ~(uintptr)3);
+		for (int i = 0; i < 8; i++) {
+			const uint32 a = s[0], b = s[1], c = s[2];
+			((uint32 *)dst)[0] = (a >> shift) | (b << (32 - shift));
+			((uint32 *)dst)[1] = (b >> shift) | (c << (32 - shift));
+			s = (const uint32 *)((const byte *)s + pitch);
+			dst += pitch;
+		}
+		return;
+	}
+#endif
+	for (int i = 0; i < 8; i++) {
+		COPY_4X1_LINE(dst + 0, src + 0);
+		COPY_4X1_LINE(dst + 4, src + 4);
+		src += pitch;
+		dst += pitch;
+	}
+}
 
 #define MOTION_OFFSET_TABLE_SIZE 0xF8
 #define PROCESS_SUBBLOCKS        0xFF
@@ -461,12 +506,7 @@ void SmushDeltaGlyphsDecoder::level1(byte *d_dst) {
 	int i;
 
 	if (code < MOTION_OFFSET_TABLE_SIZE) {
-		tmp = _table[code] + _offset1;
-		for (i = 0; i < 8; i++) {
-			COPY_4X1_LINE(d_dst + 0, d_dst + tmp);
-			COPY_4X1_LINE(d_dst + 4, d_dst + tmp + 4);
-			d_dst += _dPitch;
-		}
+		copyBlock8(d_dst, d_dst + _table[code] + _offset1, _dPitch);
 	} else if (code == PROCESS_SUBBLOCKS) {
 		level2(d_dst);
 		d_dst += 4;
@@ -500,12 +540,7 @@ void SmushDeltaGlyphsDecoder::level1(byte *d_dst) {
 			tmpPtr2++;
 		}
 	} else if (code == COPY_PREV_BUFFER) {
-		tmp = _offset2;
-		for (i = 0; i < 8; i++) {
-			COPY_4X1_LINE(d_dst + 0, d_dst + tmp);
-			COPY_4X1_LINE(d_dst + 4, d_dst + tmp + 4);
-			d_dst += _dPitch;
-		}
+		copyBlock8(d_dst, d_dst + _offset2, _dPitch);
 	} else {
 		byte t = _paramPtr[code];
 		for (i = 0; i < 8; i++) {
@@ -621,7 +656,8 @@ bool SmushDeltaGlyphsDecoder::decode(byte *dst, const byte *src) {
 		break;
 	}
 
-	memcpy(dst, _curBuf, _frameSize);
+	if (dst)
+		memcpy(dst, _curBuf, _frameSize);
 
 	if (seqNb == _prevSeqNb + 1) {
 		if (src[3] == 1) {

@@ -163,6 +163,10 @@ private:
 
 	byte *_dst;
 	bool _updateNeeded;
+	// The Curse of Monkey Island, see play(): _dst is the backend's screen, and
+	// a picture that will not be shown is decoded without being drawn.
+	bool _directToScreen = false;
+	bool _skipDrawing = false;
 	bool _warpNeeded;
 	int _palDirtyMin, _palDirtyMax;
 	int _warpX, _warpY;
